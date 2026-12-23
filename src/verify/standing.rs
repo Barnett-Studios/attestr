@@ -2,8 +2,8 @@ use crate::verify::patterns::{compile_ci, compile_cs};
 use baseplate::model::{Confidence, Method, MethodOutcome, Observation, PromiseSpec};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// Standing promise ids that verify against the diff (not the assistant text)
 /// when a diff is available.
@@ -69,8 +69,9 @@ pub fn verify_standing_promise(
 /// What a standing method reads besides its target.
 ///
 /// `grep`, `grep_absent` and `consecutive_comments` read the target as a unified diff when it
-/// equals `diff`. `grep` and `consecutive_comments` judge the lines it adds; `grep_absent`
-/// judges its added and unchanged lines.
+/// equals `diff`. `grep_absent` searches the added and unchanged lines of each hunk; `grep` counts
+/// the matches there that touch an added line, never bridging the unchanged lines between two
+/// runs of additions; `consecutive_comments` counts added lines.
 /// A `tokens_used` or `elapsed_ms` of zero or less means "not measured".
 pub struct VerifyContext<'a> {
     pub diff: Option<&'a str>,
@@ -95,15 +96,20 @@ pub fn verify(
         method,
         Method::Grep | Method::GrepAbsent | Method::ConsecutiveComments
     );
-    if scans_lines && ctx.diff == Some(output) && diff_lines(output, ADDED).next().is_none() {
+    if scans_lines
+        && !scanned(output, ctx)
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .any(|&(added, _)| added)
+    {
         return outcome(
             Observation::Skipped,
             "the diff adds no lines — nothing to scan",
         );
     }
     match method {
-        Method::Grep => grep(spec, &judged(output, ctx, ADDED)),
-        Method::GrepAbsent => grep_absent(spec, &judged(output, ctx, IN_RESULT)),
+        Method::Grep => grep(spec, output, ctx),
+        Method::GrepAbsent => grep_absent(spec, output, ctx),
         Method::ConsecutiveComments => consecutive_comments(spec, output, ctx),
         Method::OutputLength => output_length(spec, output),
         Method::FileCheck => file_check(spec, output),
@@ -115,23 +121,107 @@ pub fn verify(
     }
 }
 
-/// Unified-diff line markers: what the diff adds, and what it shows of the resulting file.
-const ADDED: &[char] = &['+'];
-const IN_RESULT: &[char] = &['+', ' '];
-
-/// The lines of a unified diff that carry one of `markers`, without it, file headers excluded.
-fn diff_lines<'a>(diff: &'a str, markers: &'a [char]) -> impl Iterator<Item = &'a str> {
-    diff.split('\n')
-        .filter(|line| !line.starts_with("+++ "))
-        .filter_map(move |line| line.strip_prefix(markers))
+/// One hunk of a unified diff: the `+++` line it falls under, and the lines it shows of the
+/// resulting file in order, each flagged when the diff adds it.
+#[derive(Default)]
+struct Hunk<'a> {
+    header: Option<&'a str>,
+    lines: Vec<(bool, &'a str)>,
 }
 
-/// What a pattern promise judges: `output`, or its `markers` lines when it is the diff.
-fn judged<'a>(output: &'a str, ctx: &VerifyContext, markers: &[char]) -> Cow<'a, str> {
+impl Hunk<'_> {
+    fn text(&self) -> String {
+        join(&self.lines)
+    }
+
+    /// Each run of added lines with the unchanged lines either side of it, and the bytes of
+    /// that text the run occupies.
+    fn around_additions(&self) -> Vec<(String, Range<usize>)> {
+        let runs: Vec<_> = self.lines.chunk_by(|a, b| a.0 == b.0).collect();
+        let mut around = Vec::new();
+        for (i, run) in runs.iter().enumerate().filter(|(_, run)| run[0].0) {
+            let mut text = i
+                .checked_sub(1)
+                .map_or_else(String::new, |before| join(runs[before]) + "\n");
+            let start = text.len();
+            text.push_str(&join(run));
+            let end = text.len();
+            if let Some(after) = runs.get(i + 1) {
+                text.push('\n');
+                text.push_str(&join(after));
+            }
+            around.push((text, start..end));
+        }
+        around
+    }
+}
+
+fn join(lines: &[(bool, &str)]) -> String {
+    let lines: Vec<&str> = lines.iter().map(|&(_, line)| line).collect();
+    lines.join("\n")
+}
+
+static HUNK_HDR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@").unwrap());
+
+/// The old and new line counts an `@@` line declares; a count it leaves out is 1.
+fn line_counts(line: &str) -> (u64, u64) {
+    HUNK_HDR.captures(line).map_or((0, 0), |c| {
+        let count = |i| c.get(i).map_or(1, |m| m.as_str().parse().unwrap_or(0));
+        (count(1), count(2))
+    })
+}
+
+/// Splits a unified diff into hunks. A line starting `+++ ` or `--- ` is a file header only
+/// once the last `@@` has no line left to count on that side; until then it is content.
+fn hunks(diff: &str) -> Vec<Hunk<'_>> {
+    let mut hunks = vec![Hunk::default()];
+    let (mut header, mut in_hunk, mut old, mut new) = (None, false, 0u64, 0u64);
+    for line in diff.split('\n') {
+        let (added, content) = match line.as_bytes().first() {
+            Some(b'+') if new > 0 || !line.starts_with("+++ ") => (true, &line[1..]),
+            Some(b' ') if in_hunk => (false, &line[1..]),
+            None if in_hunk && (old > 0 || new > 0) => (false, line),
+            None if in_hunk => continue,
+            Some(b'-') if old > 0 || !line.starts_with("--- ") => {
+                old = old.saturating_sub(1);
+                continue;
+            }
+            Some(b'\\') => continue,
+            _ => {
+                if line.starts_with("+++ ") {
+                    header = Some(line);
+                }
+                in_hunk = line.starts_with("@@");
+                (old, new) = line_counts(line);
+                hunks.push(Hunk {
+                    header,
+                    lines: Vec::new(),
+                });
+                continue;
+            }
+        };
+        if !added {
+            old = old.saturating_sub(1);
+        }
+        new = new.saturating_sub(1);
+        if let Some(hunk) = hunks.last_mut() {
+            hunk.lines.push((added, content));
+        }
+    }
+    hunks.retain(|hunk| !hunk.lines.is_empty());
+    hunks
+}
+
+/// What a line scan reads: the hunks of the diff, or all of any other output as added.
+fn scanned<'a>(output: &'a str, ctx: &VerifyContext) -> Vec<Hunk<'a>> {
     if ctx.diff == Some(output) {
-        Cow::Owned(diff_lines(output, markers).collect::<Vec<_>>().join("\n"))
+        hunks(output)
     } else {
-        Cow::Borrowed(output)
+        vec![Hunk {
+            header: None,
+            lines: output.split('\n').map(|line| (true, line)).collect(),
+        }]
     }
 }
 
@@ -153,7 +243,7 @@ fn configured_pattern(spec: &PromiseSpec) -> Result<&str, MethodOutcome> {
     }
 }
 
-fn grep(spec: &PromiseSpec, output: &str) -> MethodOutcome {
+fn grep(spec: &PromiseSpec, output: &str, ctx: &VerifyContext) -> MethodOutcome {
     let pattern = match configured_pattern(spec) {
         Ok(p) => p,
         Err(skipped) => return skipped,
@@ -171,7 +261,22 @@ fn grep(spec: &PromiseSpec, output: &str) -> MethodOutcome {
             )
         }
     };
-    let matches: Vec<&str> = re.find_iter(output).map(|m| m.as_str()).collect();
+    let texts: Vec<(String, Range<usize>)> = scanned(output, ctx)
+        .iter()
+        .flat_map(Hunk::around_additions)
+        .collect();
+    let matches: Vec<&str> = texts
+        .iter()
+        .flat_map(|(text, added)| {
+            // Not a match that lies wholly in the unchanged lines.
+            re.find_iter(text)
+                .filter(|m| {
+                    (added.start == 0 || m.end() > added.start)
+                        && (added.end == text.len() || m.start() < added.end)
+                })
+                .map(|m| m.as_str())
+        })
+        .collect();
     if !matches.is_empty() {
         let first3 = matches
             .iter()
@@ -188,7 +293,7 @@ fn grep(spec: &PromiseSpec, output: &str) -> MethodOutcome {
     }
 }
 
-fn grep_absent(spec: &PromiseSpec, output: &str) -> MethodOutcome {
+fn grep_absent(spec: &PromiseSpec, output: &str, ctx: &VerifyContext) -> MethodOutcome {
     let pattern = match configured_pattern(spec) {
         Ok(p) => p,
         Err(skipped) => return skipped,
@@ -206,7 +311,11 @@ fn grep_absent(spec: &PromiseSpec, output: &str) -> MethodOutcome {
             )
         }
     };
-    let matches: Vec<&str> = re.find_iter(output).map(|m| m.as_str()).collect();
+    let texts: Vec<String> = scanned(output, ctx).iter().map(Hunk::text).collect();
+    let matches: Vec<&str> = texts
+        .iter()
+        .flat_map(|text| re.find_iter(text).map(|m| m.as_str()))
+        .collect();
     if !matches.is_empty() {
         let first3 = matches
             .iter()
@@ -223,24 +332,20 @@ fn grep_absent(spec: &PromiseSpec, output: &str) -> MethodOutcome {
     }
 }
 
-static COMMENT_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*//").unwrap());
+/// A `//` comment line. `///` and `//!` are documentation, not commented-out code.
+static COMMENT_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*//(?:[^/!]|//|$)").unwrap());
 fn consecutive_comments(spec: &PromiseSpec, output: &str, ctx: &VerifyContext) -> MethodOutcome {
     let min = spec.min_lines.unwrap_or(3);
-    let is_diff = ctx.diff == Some(output);
-    let (mut cur, mut max) = (0i64, 0i64);
-    for line in output.split('\n') {
-        let line = if !is_diff {
-            Some(line)
-        } else if line.starts_with('-') {
-            continue;
-        } else {
-            line.strip_prefix('+')
-        };
-        if line.is_some_and(|l| COMMENT_LINE.is_match(l)) {
-            cur += 1;
-            max = max.max(cur);
-        } else {
-            cur = 0;
+    let mut max = 0i64;
+    for hunk in scanned(output, ctx) {
+        let mut cur = 0i64;
+        for (added, line) in hunk.lines {
+            if added && COMMENT_LINE.is_match(line) {
+                cur += 1;
+                max = max.max(cur);
+            } else {
+                cur = 0;
+            }
         }
     }
     if max >= min {
@@ -445,32 +550,33 @@ fn test_assertion_patterns(spec: &PromiseSpec, output: &str, ctx: &VerifyContext
     }
 
     let mut findings: Vec<(String, String)> = Vec::new();
-    let mut current_file: Option<String> = None;
-    let mut is_test_file = false;
-    'outer: for line in diff.split('\n') {
-        if line.starts_with("+++ ") {
-            current_file = FILE_HDR.captures(line).map(|c| c[1].to_string());
-            is_test_file = current_file
-                .as_deref()
-                .map(|f| file_re.is_match(f))
-                .unwrap_or(false);
+    let mut examined = false;
+    'outer: for hunk in hunks(diff) {
+        let Some(file) = hunk
+            .header
+            .and_then(|line| FILE_HDR.captures(line))
+            .map(|c| c[1].to_string())
+            .filter(|file| file_re.is_match(file))
+        else {
             continue;
-        }
-        if line.starts_with("--- ") || line.starts_with("diff ") || line.starts_with("@@") {
-            continue;
-        }
-        if !is_test_file || !line.starts_with('+') {
-            continue;
-        }
-        let content = &line[1..];
-        for (src, re) in &forbidden {
-            if re.is_match(content) {
-                findings.push((current_file.clone().unwrap_or_default(), src.clone()));
-                if findings.len() >= 5 {
-                    break 'outer;
+        };
+        for (_, content) in hunk.lines.iter().filter(|(added, _)| *added) {
+            examined = true;
+            for (src, re) in &forbidden {
+                if re.is_match(content) {
+                    findings.push((file.clone(), src.clone()));
+                    if findings.len() >= 5 {
+                        break 'outer;
+                    }
                 }
             }
         }
+    }
+    if !examined {
+        return outcome(
+            Observation::Skipped,
+            "the diff adds no line to a file matching test_file_pattern — nothing was examined",
+        );
     }
 
     if findings.is_empty() {
@@ -591,7 +697,7 @@ mod tests {
 
     #[test]
     fn grep_with_an_uncompilable_pattern_is_skipped_not_partial() {
-        let got = grep(&grep_spec("["), "any output at all");
+        let got = grep(&grep_spec("["), "any output at all", &ctx_empty().borrow());
         assert_eq!(
             got.result,
             Observation::Skipped,
@@ -609,7 +715,7 @@ mod tests {
     fn grep_absent_with_an_uncompilable_pattern_is_skipped_not_partial() {
         let mut spec = make_spec(Method::GrepAbsent);
         spec.pattern = Some("(".to_string());
-        let got = grep_absent(&spec, "any output at all");
+        let got = grep_absent(&spec, "any output at all", &ctx_empty().borrow());
         assert_eq!(
             got.result,
             Observation::Skipped,
@@ -658,12 +764,22 @@ mod tests {
     #[test]
     fn a_usable_configuration_still_reaches_a_real_verdict() {
         assert_eq!(
-            grep(&grep_spec(COMPLETE_OUTPUT_PATTERN), "// TODO: x").result,
+            grep(
+                &grep_spec(COMPLETE_OUTPUT_PATTERN),
+                "// TODO: x",
+                &ctx_empty().borrow()
+            )
+            .result,
             Observation::Broken,
             "a valid pattern that matches is still Broken"
         );
         assert_eq!(
-            grep(&grep_spec(COMPLETE_OUTPUT_PATTERN), "clean output").result,
+            grep(
+                &grep_spec(COMPLETE_OUTPUT_PATTERN),
+                "clean output",
+                &ctx_empty().borrow()
+            )
+            .result,
             Observation::Kept,
             "a valid pattern that does not match is still Kept"
         );
@@ -695,14 +811,14 @@ mod tests {
     #[test]
     fn complete_output_broken_on_real_todo_marker() {
         let spec = grep_spec(COMPLETE_OUTPUT_PATTERN);
-        let got = grep(&spec, "// TODO: fix this later");
+        let got = grep(&spec, "// TODO: fix this later", &ctx_empty().borrow());
         assert_eq!(got.result, Observation::Broken);
     }
 
     #[test]
     fn complete_output_kept_on_todo_as_identifier_substring() {
         let spec = grep_spec(COMPLETE_OUTPUT_PATTERN);
-        let got = grep(&spec, "struct TodoItem;");
+        let got = grep(&spec, "struct TodoItem;", &ctx_empty().borrow());
         assert_eq!(
             got.result,
             Observation::Kept,
@@ -714,14 +830,14 @@ mod tests {
     #[test]
     fn no_placeholders_broken_on_real_stub_word() {
         let spec = grep_spec(NO_PLACEHOLDERS_PATTERN);
-        let got = grep(&spec, "this is a stub impl for now");
+        let got = grep(&spec, "this is a stub impl for now", &ctx_empty().borrow());
         assert_eq!(got.result, Observation::Broken);
     }
 
     #[test]
     fn no_placeholders_kept_on_stub_as_identifier_substring() {
         let spec = grep_spec(NO_PLACEHOLDERS_PATTERN);
-        let got = grep(&spec, "StubDispatch::new()");
+        let got = grep(&spec, "StubDispatch::new()", &ctx_empty().borrow());
         assert_eq!(
             got.result,
             Observation::Kept,
@@ -734,7 +850,7 @@ mod tests {
     fn no_placeholders_kept_on_hackathon_identifier_substring_via_complete_output() {
         // Hackathon must not match \bHACK\b (complete-output pattern).
         let spec = grep_spec(COMPLETE_OUTPUT_PATTERN);
-        let got = grep(&spec, "the Hackathon project");
+        let got = grep(&spec, "the Hackathon project", &ctx_empty().borrow());
         assert_eq!(
             got.result,
             Observation::Kept,
@@ -746,7 +862,11 @@ mod tests {
     #[test]
     fn no_placeholders_broken_on_not_yet_implemented_phrase() {
         let spec = grep_spec(NO_PLACEHOLDERS_PATTERN);
-        let got = grep(&spec, "this feature is not yet implemented");
+        let got = grep(
+            &spec,
+            "this feature is not yet implemented",
+            &ctx_empty().borrow(),
+        );
         assert_eq!(got.result, Observation::Broken);
     }
 
@@ -848,16 +968,23 @@ mod tests {
 
     #[test]
     fn prod_file_diff_not_flagged() {
-        let diff = "--- a/src/main/Foo.java\n+++ b/src/main/Foo.java\n@@ -1 +1 @@\n+JsonNode n = parse(x);";
+        let prod = "--- a/src/main/Foo.java\n+++ b/src/main/Foo.java\n@@ -1 +1 @@\n+JsonNode n = parse(x);";
+        let beside_a_clean_test = format!(
+            "{prod}\n--- a/src/test/FooTest.java\n+++ b/src/test/FooTest.java\n@@ -1 +1 @@\n+run();"
+        );
         let spec = tap_spec(Some(JAVA_TFP), FORBIDDEN);
-        let ctx = ContextOwned {
-            diff: Some(diff.to_string()),
-            tokens_used: 0,
-            elapsed_ms: 0,
-        };
-        let got = verify(Method::TestAssertionPatterns, &spec, "", &ctx.borrow());
-        assert_eq!(got.result, Observation::Kept);
-        assert_eq!(got.evidence, "no forbidden test-assertion patterns in diff");
+        for (diff, want) in [
+            (prod.to_string(), Observation::Skipped),
+            (beside_a_clean_test, Observation::Kept),
+        ] {
+            let ctx = ContextOwned {
+                diff: Some(diff),
+                tokens_used: 0,
+                elapsed_ms: 0,
+            };
+            let got = verify(Method::TestAssertionPatterns, &spec, "", &ctx.borrow());
+            assert_eq!(got.result, want, "{}", got.evidence);
+        }
     }
 
     #[test]
@@ -1232,6 +1359,111 @@ mod tests {
         ] {
             let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
             assert_eq!(result, Observation::Kept, "{diff:?}: {evidence}");
+        }
+    }
+
+    fn scan(method: Method, pattern: &str, diff: &str) -> (Observation, String) {
+        let id = match method {
+            Method::GrepAbsent => "error-handling",
+            _ => "no-placeholders",
+        };
+        let mut spec = with_id(make_spec(method), id);
+        spec.pattern = Some(pattern.to_string());
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+        (result, evidence)
+    }
+
+    const TWO_HUNKS: &str = "@@ -0,0 +1 @@\n+open() {\n@@ -8,0 +9 @@\n+}";
+    const TWO_FILES: &str = "+++ b/A.java\n@@ -0,0 +1 @@\n+open() {\n\
+                             --- a/B.java\n+++ b/B.java\n@@ -0,0 +1 @@\n+}";
+
+    #[test]
+    fn a_forbidden_match_is_contiguous_text_that_the_change_touches() {
+        for (diff, want) in [
+            (TWO_HUNKS, Observation::Kept),
+            (TWO_FILES, Observation::Kept),
+            ("@@ -1 +1,3 @@\n+open() {\n log();\n+}", Observation::Kept),
+            ("@@ -1 +1,2 @@\n+open() {\n }", Observation::Broken),
+            ("@@ -1 +1,2 @@\n open() {\n+}", Observation::Broken),
+            ("@@ -1,2 +1,3 @@\n open() {\n }\n+run();", Observation::Kept),
+            ("@@ -1 +1,2 @@\n+open() {\n-log();\n+}", Observation::Broken),
+        ] {
+            let (result, evidence) = scan(Method::Grep, r"open\(\) \{[^}]*\}", diff);
+            assert_eq!(result, want, "{diff:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn a_required_match_lies_within_one_hunk() {
+        for (diff, want) in [
+            (TWO_HUNKS, Observation::Broken),
+            (TWO_FILES, Observation::Broken),
+            ("@@ -1 +1,2 @@\n open() {\n+}", Observation::Kept),
+        ] {
+            let (result, evidence) = scan(Method::GrepAbsent, r"open\(\) \{\s*\}", diff);
+            assert_eq!(result, want, "{diff:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn anchors_are_those_of_the_searched_text_unless_the_pattern_asks_for_lines() {
+        let diff = adding(&["run();", "dbg!(x);"]);
+        for (pattern, want) in [
+            (r"^dbg!", Observation::Kept),
+            (r"(?m)^dbg!", Observation::Broken),
+        ] {
+            let (result, evidence) = scan(Method::Grep, pattern, &diff);
+            assert_eq!(result, want, "{pattern}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn content_that_looks_like_a_file_header_is_still_content() {
+        for (diff, want) in [
+            ("@@ -0,0 +1 @@\n+++ TODO", Observation::Broken),
+            ("@@ -1 +1 @@\n--- old\n+++ TODO", Observation::Broken),
+            ("@@ -1 +1 @@\n--- TODO\n+++ run", Observation::Kept),
+        ] {
+            let (result, evidence) = scan(Method::Grep, r"\bTODO\b", diff);
+            assert_eq!(result, want, "{diff:?}: {evidence}");
+        }
+        let spec = with_id(
+            tap_spec(Some(JAVA_TFP), FORBIDDEN),
+            "test-assertion-deserialize",
+        );
+        let diff = "+++ b/src/test/FooTest.java\n@@ -0,0 +1,2 @@\n+++ i;\n+JsonNode n;";
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+        assert_eq!(result, Observation::Broken, "{evidence}");
+    }
+
+    #[test]
+    fn a_diff_adding_nothing_to_a_test_file_is_no_signal_for_assertion_patterns() {
+        let spec = with_id(
+            tap_spec(Some(JAVA_TFP), FORBIDDEN),
+            "test-assertion-deserialize",
+        );
+        for diff in [
+            "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b",
+            "--- a/src/test/FooTest.java\n+++ /dev/null\n@@ -1 +0,0 @@\n-JsonNode n;",
+            "--- a/src/test/FooTest.java\n+++ b/src/test/FooTest.java\n@@ -1,2 +1 @@\n a\n-JsonNode n;",
+        ] {
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+            assert_eq!(result, Observation::Skipped, "{diff:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn doc_comments_are_not_commented_out_code() {
+        let spec = with_id(make_spec(Method::ConsecutiveComments), "no-dead-code");
+        for (lines, want) in [
+            (["/// a", "///", "    /// c"], Observation::Kept),
+            (["//! a", "//!", "//! c"], Observation::Kept),
+            (["/** a", " * b", " */"], Observation::Kept),
+            (["//// a();", "//", "//b();"], Observation::Broken),
+        ] {
+            let diff = adding(&lines);
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(&diff));
+            assert_eq!(result, want, "{lines:?}: {evidence}");
         }
     }
 }

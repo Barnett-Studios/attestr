@@ -51,23 +51,42 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    Each `forbidden_patterns` entry is a rule of its own, and one that does not compile was
    never scanned for. A hit from an entry that does compile is still `Broken`; without a hit
-   the outcome is `Skipped`, never `Kept`. Either way the evidence names the uncompilable
-   entries.
+   the outcome is `Skipped`, never `Kept`. Whenever a file was examined, the evidence also
+   names the uncompilable entries.
 
    Some methods can only conclude from a particular input:
 
    - `grep`, `grep_absent` and `consecutive_comments` read `output` as a unified diff when it
-     equals `ctx.diff`, and report `Skipped` over one that adds no lines.
-   - A forbidden pattern (`grep`, `consecutive_comments`) is judged on the added lines only; a
-     required one (`grep_absent`) on the resulting text the diff shows, its added and unchanged
-     lines, never its removed ones. A diff shows only its hunks, so a `grep_absent` `Broken`
-     here means "not visible in the change", not "absent from the file".
-   - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, since
-     no file was examined.
+     equals `ctx.diff`, and report `Skipped` over one that adds no lines. In a diff, a `+++ ` or
+     `--- ` line that its `@@` line still counts is content, not a file header.
+   - Over a diff no match crosses a hunk or a file. A required pattern (`grep_absent`) is
+     searched in each hunk's added and unchanged lines. A forbidden one (`grep`) counts only
+     where it touches an added line: the unchanged lines beside a run of additions can complete
+     a match, but a match never bridges those between two runs. `consecutive_comments` counts
+     added lines only. A diff shows only its hunks, so a `grep_absent` `Broken` here means "not
+     visible in the change", not "absent from the file".
+   - `^` and `$` anchor to the ends of the text searched (over a diff, a stretch of one hunk),
+     not of each line. A pattern that means line anchors starts with `(?m)`.
+   - `consecutive_comments` counts lines that begin `//` after any indentation. `///` and `//!` are documentation and do
+     not count, nor do `/* */` blocks; every other `//` block does, licence headers and Go doc
+     comments included.
+   - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, and on a
+     diff that adds no line to a file matching `test_file_pattern`.
    - `token_metric` and `timing` report `Skipped` when `tokens_used` / `elapsed_ms` is zero or
      less, which means "not measured". `verify_standing_promise` takes no measurement, so both
      are always `Skipped` through it; call `verify` with a populated `VerifyContext` for a
      verdict.
+
+   Known limits:
+
+   - `output_contains`, `file_check`, `output_structure` and `output_length` read the whole diff
+     text, so removed lines and headers can satisfy them, and a diff that only removes lines can
+     be `Kept`.
+   - `grep` and `consecutive_comments` report `Kept` over empty text that is not a diff.
+   - `consecutive_comments` does not count the unchanged lines of a comment run that the change
+     extends.
+   - `grep` does not see a match that only a removal creates.
+   - The text following the second `@@` of a hunk line is not searched.
 
    Measured on the turn a fresh install produces — promises declared, operands unset, cxpak
    not running, and one genuine `Broken` for the missing context call. Composite observation,
