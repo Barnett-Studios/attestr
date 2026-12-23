@@ -92,11 +92,11 @@ pub fn verify(
     output: &str,
     ctx: &VerifyContext,
 ) -> MethodOutcome {
-    let scans_lines = matches!(
+    let judges_additions = matches!(
         method,
-        Method::Grep | Method::GrepAbsent | Method::ConsecutiveComments
+        Method::Grep | Method::GrepAbsent | Method::ConsecutiveComments | Method::FileCheck
     );
-    if scans_lines
+    if judges_additions
         && !scanned(output, ctx)
             .iter()
             .flat_map(|hunk| &hunk.lines)
@@ -104,7 +104,7 @@ pub fn verify(
     {
         return outcome(
             Observation::Skipped,
-            "the diff adds no lines — nothing to scan",
+            "the diff adds no lines — nothing to check",
         );
     }
     match method {
@@ -1312,6 +1312,39 @@ mod tests {
                 assert_eq!(result, want, "{method:?} over {input:?}: {evidence}");
             }
         }
+    }
+
+    #[test]
+    fn a_diff_that_adds_no_lines_needs_no_tests() {
+        let spec = check_spec(Method::FileCheck, "test");
+        let only_removes = "--- a/src/foo.rs\n+++ b/src/foo.rs\n@@ -1,2 +1 @@\n keep\n-gone\n";
+        let deletes_a_test = "--- a/tests/foo.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n";
+        for diff in ["", only_removes, deletes_a_test] {
+            let ctx = VerifyContext {
+                diff: Some(diff),
+                tokens_used: 0,
+                elapsed_ms: 0,
+            };
+            let out = verify(Method::FileCheck, &spec, diff, &ctx);
+            assert_eq!(
+                out.result,
+                Observation::Skipped,
+                "{diff:?}: {}",
+                out.evidence
+            );
+        }
+
+        let adds_code = "--- a/src/foo.rs\n+++ b/src/foo.rs\n@@ -1 +1,2 @@\n keep\n+new\n";
+        let ctx = VerifyContext {
+            diff: Some(adds_code),
+            tokens_used: 0,
+            elapsed_ms: 0,
+        };
+        assert_eq!(
+            verify(Method::FileCheck, &spec, adds_code, &ctx).result,
+            Observation::Broken,
+            "added code without a test file is still a verdict"
+        );
     }
 
     #[test]

@@ -56,8 +56,9 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    Some methods can only conclude from a particular input:
 
-   - `grep`, `grep_absent` and `consecutive_comments` read `output` as a unified diff when it
-     equals `ctx.diff`, and report `Skipped` over one that adds no lines. In a diff, a `+++ ` or
+   - `grep`, `grep_absent`, `consecutive_comments` and `file_check` report `Skipped` when
+     `output` equals `ctx.diff` and that diff adds no lines. The first three also read it as a
+     unified diff. In a diff, a `+++ ` or
      `--- ` line that its `@@` line still counts is content, not a file header.
    - Over a diff no match crosses a hunk or a file. A required pattern (`grep_absent`) is
      searched in each hunk's added and unchanged lines. A forbidden one (`grep`) counts only
@@ -80,8 +81,8 @@ Anything conforming to this contract can drop into the Verifier slot.
    Known limits:
 
    - `output_contains`, `file_check`, `output_structure` and `output_length` read the whole diff
-     text, so removed lines and headers can satisfy them, and a diff that only removes lines can
-     be `Kept`.
+     text, so removed lines and headers can satisfy them. Except for `file_check`, a diff that
+     only removes lines can be `Kept`.
    - `grep` and `consecutive_comments` report `Kept` over empty text that is not a diff.
    - `consecutive_comments` does not count the unchanged lines of a comment run that the change
      extends.
