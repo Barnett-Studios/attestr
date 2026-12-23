@@ -57,3 +57,14 @@ fn every_documented_key_is_accepted() {
     assert_eq!(envelope["status"], "ok", "{envelope}");
     assert_eq!(code, Some(0));
 }
+
+#[test]
+fn a_json_array_is_refused_where_an_object_is_expected() {
+    for request in ["[]", r#"[[],["src/foo.rs"]]"#, r#"{"docs_currency":[]}"#] {
+        let (code, envelope) = verify(request);
+        assert_eq!(envelope["status"], "error", "{request}: {envelope}");
+        assert_eq!(code, Some(1), "{request}");
+        let message = envelope["body"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("not arrays"), "{message}");
+    }
+}
