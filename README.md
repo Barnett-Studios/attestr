@@ -28,7 +28,8 @@ what the agent does next.
 ## What it looks like
 
 A turn changed `src/foo.rs`. `trace` is the record of its tool calls: empty in the first request
-(nothing was read), absent in the second (nothing was captured).
+(nothing was read), absent in the second (nothing was captured). It needs `jq` and the attestr
+command-line tool ([how to get it](#attestr-verify--the-behavioral-pillar-as-a-one-shot-container)).
 
 ```console
 $ fields='.body.findings[] | "\(.result)  \(.confidence)  \(.promise_id): \(.evidence)"'
