@@ -38,7 +38,7 @@ own errors load-bearing.
 
 ```toml
 [dependencies]
-attestr = "0.6"
+attestr = "0.7"
 ```
 
 ```rust
