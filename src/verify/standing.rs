@@ -65,6 +65,10 @@ pub fn verify_standing_promise(
     (out.result, out.evidence, confidence)
 }
 
+/// What a standing method reads besides its target.
+///
+/// `consecutive_comments` reads the target as a unified diff when it equals `diff`.
+/// A `tokens_used` or `elapsed_ms` of zero or less means "not measured".
 pub struct VerifyContext<'a> {
     pub diff: Option<&'a str>,
     pub tokens_used: i64,
@@ -87,7 +91,7 @@ pub fn verify(
     match method {
         Method::Grep => grep(spec, output),
         Method::GrepAbsent => grep_absent(spec, output),
-        Method::ConsecutiveComments => consecutive_comments(spec, output),
+        Method::ConsecutiveComments => consecutive_comments(spec, output, ctx),
         Method::OutputLength => output_length(spec, output),
         Method::FileCheck => file_check(spec, output),
         Method::OutputContains => output_contains(spec, output),
@@ -187,11 +191,19 @@ fn grep_absent(spec: &PromiseSpec, output: &str) -> MethodOutcome {
 }
 
 static COMMENT_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*//").unwrap());
-fn consecutive_comments(spec: &PromiseSpec, output: &str) -> MethodOutcome {
+fn consecutive_comments(spec: &PromiseSpec, output: &str, ctx: &VerifyContext) -> MethodOutcome {
     let min = spec.min_lines.unwrap_or(3);
+    let is_diff = ctx.diff == Some(output);
     let (mut cur, mut max) = (0i64, 0i64);
     for line in output.split('\n') {
-        if COMMENT_LINE.is_match(line) {
+        let line = if !is_diff {
+            Some(line)
+        } else if line.starts_with('-') {
+            continue;
+        } else {
+            line.strip_prefix('+')
+        };
+        if line.is_some_and(|l| COMMENT_LINE.is_match(l)) {
             cur += 1;
             max = max.max(cur);
         } else {
@@ -313,6 +325,9 @@ fn output_structure(spec: &PromiseSpec, output: &str) -> MethodOutcome {
 
 fn token_metric(spec: &PromiseSpec, ctx: &VerifyContext) -> MethodOutcome {
     let count = ctx.tokens_used;
+    if count <= 0 {
+        return outcome(Observation::Skipped, "token usage was not measured");
+    }
     let threshold = spec.max_tokens.unwrap_or(50000);
     if count <= threshold {
         outcome(
@@ -329,6 +344,9 @@ fn token_metric(spec: &PromiseSpec, ctx: &VerifyContext) -> MethodOutcome {
 
 fn timing(spec: &PromiseSpec, ctx: &VerifyContext) -> MethodOutcome {
     let elapsed = ctx.elapsed_ms;
+    if elapsed <= 0 {
+        return outcome(Observation::Skipped, "elapsed time was not measured");
+    }
     let max = spec.max_ms.unwrap_or(300000);
     if elapsed <= max {
         outcome(Observation::Kept, format!("{elapsed}ms (limit: {max}ms)"))
@@ -385,6 +403,12 @@ fn test_assertion_patterns(spec: &PromiseSpec, output: &str, ctx: &VerifyContext
         // distinction — `Partial` for "no patterns configured" — and this branch is the
         // same shape with the other operand empty (attestr#27).
         return outcome(Observation::Skipped, "no diff content to scan");
+    }
+    if !diff.split('\n').any(|line| line.starts_with("+++ ")) {
+        return outcome(
+            Observation::Skipped,
+            "no `+++` file header to scan under — no file was examined",
+        );
     }
 
     let mut findings: Vec<(String, String)> = Vec::new();
@@ -980,5 +1004,153 @@ mod tests {
         let (result, evidence, _) = verify_standing_promise(&spec, "", Some(BODY_DIFF));
         assert_eq!(result, Observation::Broken, "{evidence}");
         assert!(evidence.contains(UNCOMPILABLE), "{evidence}");
+    }
+
+    /// A unified diff that adds `lines` to one non-test file.
+    fn adding(lines: &[&str]) -> String {
+        let mut diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@".to_string();
+        for line in lines {
+            diff.push_str("\n+");
+            diff.push_str(line);
+        }
+        diff
+    }
+
+    #[test]
+    fn consecutive_comments_sees_added_comment_lines_in_a_diff() {
+        let spec = with_id(make_spec(Method::ConsecutiveComments), "no-dead-code");
+        let commented = adding(&["// fn old() {", "//     a();", "    // b();", "// }"]);
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(&commented));
+        assert_eq!(result, Observation::Broken, "{evidence}");
+    }
+
+    #[test]
+    fn only_added_lines_make_up_a_comment_run_in_a_diff() {
+        let spec = with_id(make_spec(Method::ConsecutiveComments), "no-dead-code");
+        let around_a_removal = "@@ -1 +1,3 @@\n+// a\n+// b\n-old();\n+// c";
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(around_a_removal));
+        assert_eq!(result, Observation::Broken, "{evidence}");
+        let beside_context = "@@ -1,2 +1,4 @@\n // a\n+// b\n+// c\n // d";
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(beside_context));
+        assert_eq!(result, Observation::Kept, "{evidence}");
+    }
+
+    #[test]
+    fn an_unmeasured_budget_is_no_signal_not_a_pass() {
+        for method in [Method::TokenMetric, Method::Timing] {
+            let (result, evidence, _) =
+                verify_standing_promise(&make_spec(method), "any output", None);
+            assert_eq!(result, Observation::Skipped, "{method:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn a_measured_budget_reaches_both_verdicts() {
+        for method in [Method::TokenMetric, Method::Timing] {
+            let mut spec = make_spec(method);
+            spec.max_tokens = Some(10);
+            spec.max_ms = Some(10);
+            for (measured, want) in [(10, Observation::Kept), (11, Observation::Broken)] {
+                let ctx = VerifyContext {
+                    diff: None,
+                    tokens_used: measured,
+                    elapsed_ms: measured,
+                };
+                let got = verify(method, &spec, "", &ctx);
+                assert_eq!(got.result, want, "{method:?}: {}", got.evidence);
+            }
+        }
+    }
+
+    #[test]
+    fn a_diff_with_no_file_header_is_no_signal_not_a_pass() {
+        let spec = with_id(
+            tap_spec(Some(JAVA_TFP), FORBIDDEN),
+            "test-assertion-deserialize",
+        );
+        for diff in [
+            "+JsonNode n = parse(x);",
+            "diff --git a/FooTest.java b/FooTest.java\nold mode 100644\nnew mode 100755",
+        ] {
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+            assert_eq!(result, Observation::Skipped, "{diff:?}: {evidence}");
+        }
+    }
+
+    /// The methods that take no measurement can each reach both verdicts on the path
+    /// `verify_standing_promise` takes for a promise of that id.
+    #[test]
+    fn every_scanning_method_reaches_both_verdicts_on_the_entry_path() {
+        let test_diff = |line: &str| format!("+++ b/src/test/FooTest.java\n@@ -1 +1 @@\n+{line}");
+        let cases = [
+            (
+                Method::Grep,
+                "no-placeholders",
+                r"\bTODO\b",
+                adding(&["run();"]),
+                adding(&["// TODO"]),
+            ),
+            (
+                Method::GrepAbsent,
+                "error-handling",
+                "catch",
+                adding(&["} catch (e) {"]),
+                adding(&["run();"]),
+            ),
+            (
+                Method::ConsecutiveComments,
+                "no-dead-code",
+                "",
+                adding(&["run();"]),
+                adding(&["// a", "// b", "// c"]),
+            ),
+            (
+                Method::OutputLength,
+                "implementation-depth",
+                "",
+                adding(&["a line long enough to clear the minimum"]),
+                adding(&[]),
+            ),
+            (
+                Method::FileCheck,
+                "tests-with-code",
+                "test",
+                adding(&["import './a.test.ts'"]),
+                adding(&["run();"]),
+            ),
+            (
+                Method::OutputContains,
+                "resource-cleanup",
+                "close()",
+                adding(&["f.close()"]),
+                adding(&["open(f)"]),
+            ),
+            (
+                Method::OutputStructure,
+                "states-constraints",
+                "constraint",
+                "Note: x".to_string(),
+                "x".to_string(),
+            ),
+            (
+                Method::TestAssertionPatterns,
+                "test-assertion-deserialize",
+                "",
+                test_diff("as(Dto.class)"),
+                test_diff("JsonNode n;"),
+            ),
+        ];
+        for (method, id, operand, kept, broken) in cases {
+            let mut spec = with_id(tap_spec(Some(JAVA_TFP), FORBIDDEN), id);
+            spec.method = Some(method);
+            spec.pattern = Some(operand.to_string());
+            spec.check = Some(operand.to_string());
+            spec.min_chars = Some(60);
+            for (input, want) in [(kept, Observation::Kept), (broken, Observation::Broken)] {
+                let diff = DIFF_ELIGIBLE.contains(id).then_some(input.as_str());
+                let (result, evidence, _) = verify_standing_promise(&spec, &input, diff);
+                assert_eq!(result, want, "{method:?} over {input:?}: {evidence}");
+            }
+        }
     }
 }

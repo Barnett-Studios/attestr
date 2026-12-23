@@ -44,15 +44,26 @@ Anything conforming to this contract can drop into the Verifier slot.
    is still named in the outcome's evidence, so it stays visible in the log while scoring
    nothing in the arithmetic — a typo in a registry must not be able to raise an agent's trust.
 
+   `Partial` therefore has no producer in this crate today. It remains in the type because it
+   is part of the published `Observation` surface and a consumer's own verifier may produce it;
+   removing it would be a breaking change, and adding a producer back requires meeting the
+   criterion above rather than reinstating one of these.
+
    Each `forbidden_patterns` entry is a rule of its own, and one that does not compile was
    never scanned for. A hit from an entry that does compile is still `Broken`; without a hit
    the outcome is `Skipped`, never `Kept`. Either way the evidence names the uncompilable
    entries.
 
-   `Partial` therefore has no producer in this crate today. It remains in the type because it
-   is part of the published `Observation` surface and a consumer's own verifier may produce it;
-   removing it would be a breaking change, and adding a producer back requires meeting the
-   criterion above rather than reinstating one of these.
+   Some methods can only conclude from a particular input:
+
+   - `consecutive_comments` reads `output` as a unified diff when it equals `ctx.diff`: added
+     lines make up a run, a context or header line ends it, and a removed line is ignored.
+   - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, since
+     no file was examined.
+   - `token_metric` and `timing` report `Skipped` when `tokens_used` / `elapsed_ms` is zero or
+     less, which means "not measured". `verify_standing_promise` takes no measurement, so both
+     are always `Skipped` through it; call `verify` with a populated `VerifyContext` for a
+     verdict.
 
    Measured on the turn a fresh install produces — promises declared, operands unset, cxpak
    not running, and one genuine `Broken` for the missing context call. Composite observation,
