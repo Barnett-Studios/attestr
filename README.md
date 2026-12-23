@@ -83,8 +83,9 @@ while `"trace": []` is a caller's real statement that a trace was captured and n
 it, and is scored exactly as before (a genuine coverage gap on `read-before-write` is still
 `Broken` at `Confidence::High`, the reviewer-dispatch trigger). The envelope is
 `{schema_version, status, body}` — a consumer treats any `status != "ok"` as an infrastructure
-failure and falls back to its in-process path rather than trusting the result. Bad input is a
-hard error (`status: "error"`, non-zero exit), never a silent clean pass.
+failure and falls back to its in-process path rather than trusting the result. Bad input,
+including an unrecognised request key, is a hard error (`status: "error"`, non-zero exit),
+never a silent clean pass.
 
 **In scope for the container: the behavioral pillar only.** The *structural* pillar is
 cxpak-backed (needs a live client) and the *standing-promise* pillar needs the host's resolved

@@ -19,9 +19,9 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    "Cannot run" covers a verifier that ran and had nothing to examine as much as one whose
    backend was absent: an empty `changed_files`, a diff carrying no import the parser
-   recognises, an empty diff handed to a pattern scan, a `grep`/`grep_absent`/`output_contains`
-   promise whose spec supplied no pattern or check string. Those report `Skipped`, with
-   evidence saying which it was.
+   recognises, an empty diff handed to a pattern scan, a `docs_currency` policy naming no
+   surface path, a `grep`/`grep_absent`/`output_contains` promise whose spec supplied no
+   pattern or check string. Those report `Skipped`, with evidence saying which it was.
 
    **The property is that a verdict must be falsifiable**, and it is symmetric: for every
    `Kept` and every `Broken` a method can emit, some reachable input has to produce the other
@@ -48,6 +48,45 @@ Anything conforming to this contract can drop into the Verifier slot.
    is part of the published `Observation` surface and a consumer's own verifier may produce it;
    removing it would be a breaking change, and adding a producer back requires meeting the
    criterion above rather than reinstating one of these.
+
+   Each `forbidden_patterns` entry is a rule of its own, and one that does not compile was
+   never scanned for. A hit from an entry that does compile is still `Broken`; without a hit
+   the outcome is `Skipped`, never `Kept`. Whenever a file was examined, the evidence also
+   names the uncompilable entries.
+
+   Some methods can only conclude from a particular input:
+
+   - `grep`, `grep_absent` and `consecutive_comments` read `output` as a unified diff when it
+     equals `ctx.diff`, and report `Skipped` over one that adds no lines. In a diff, a `+++ ` or
+     `--- ` line that its `@@` line still counts is content, not a file header.
+   - Over a diff no match crosses a hunk or a file. A required pattern (`grep_absent`) is
+     searched in each hunk's added and unchanged lines. A forbidden one (`grep`) counts only
+     where it touches an added line: the unchanged lines beside a run of additions can complete
+     a match, but a match never bridges those between two runs. `consecutive_comments` counts
+     added lines only. A diff shows only its hunks, so a `grep_absent` `Broken` here means "not
+     visible in the change", not "absent from the file".
+   - `^` and `$` anchor to the ends of the text searched (over a diff, a stretch of one hunk),
+     not of each line. A pattern that means line anchors starts with `(?m)`.
+   - `consecutive_comments` counts lines that begin `//` after any indentation. `///` and `//!` are documentation and do
+     not count, nor do `/* */` blocks; every other `//` block does, licence headers and Go doc
+     comments included.
+   - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, and on a
+     diff that adds no line to a file matching `test_file_pattern`.
+   - `token_metric` and `timing` report `Skipped` when `tokens_used` / `elapsed_ms` is zero or
+     less, which means "not measured". `verify_standing_promise` takes no measurement, so both
+     are always `Skipped` through it; call `verify` with a populated `VerifyContext` for a
+     verdict.
+
+   Known limits:
+
+   - `output_contains`, `file_check`, `output_structure` and `output_length` read the whole diff
+     text, so removed lines and headers can satisfy them, and a diff that only removes lines can
+     be `Kept`.
+   - `grep` and `consecutive_comments` report `Kept` over empty text that is not a diff.
+   - `consecutive_comments` does not count the unchanged lines of a comment run that the change
+     extends.
+   - `grep` does not see a match that only a removal creates.
+   - The text following the second `@@` of a hunk line is not searched.
 
    Measured on the turn a fresh install produces — promises declared, operands unset, cxpak
    not running, and one genuine `Broken` for the missing context call. Composite observation,
@@ -160,6 +199,13 @@ Anything conforming to this contract can drop into the Verifier slot.
 | `cxpak` (`attestr::cxpak`) | the whole of `baseplate::cxpak`, re-exported — `CxpakClient`, the trait `verify_all`'s first parameter is written in, and the typed request DTOs the structural verifiers build (attestr#35). The one row `model` does not cover, because it is a trait rather than a value type. |
 | `reviewer::{ReviewAction, ReviewDecision, ReviewParser}` · `verify::{Confidence, Method, MethodOutcome, Observation, PromiseSpec, VerificationResult}` | the same types, aliased next to the functions that use them. Convenience; `attestr::model` and `attestr::cxpak` are what make the surface complete. |
 
+### The `attestr verify` request
+
+The request keys are `trace`, `changed_files`, `blast_radius` and `docs_currency`
+(`surface_paths`, `doc_paths`), all optional. Any other key, at the top level or inside
+`docs_currency`, is refused by name: `status: "error"`, exit 1. `blast_radius` and the
+`trace` events are opaque values whose keys are not checked.
+
 ### The trust store owns its error type and its schema
 
 `TrustStore` is backed by SQLite, and that is an implementation detail rather than part of the
@@ -204,13 +250,12 @@ registry). Both must be on crates.io **before** attestr publishes.
 **Both pins are part of this contract, for the same reason** — attestr re-exports types from
 each, so a consumer receives whatever version *this* crate's `Cargo.toml` resolves. The cascadr
 case is written out below because it is the one that broke; the baseplate case is identical in
-structure and currently latent: only 0.2.0 and 0.2.1 are published and attestr requires
-`"0.2"`, so a consumer's own `cargo add baseplate` lands inside attestr's range. It goes live
-the day baseplate 0.3.0 ships. A baseplate bump that changes a re-exported type is a breaking
-change to attestr, takes attestr's own minor slot under 0.x, and `cargo tree -d` showing a
-duplicated baseplate is the mechanical symptom. The source workspace
-redirects those version requirements to the local members via `[patch.crates-io]`; that patch is
-not part of this crate and does not travel to crates.io.
+structure: attestr requires `"0.4"`, so a consumer that adds `baseplate` itself at a
+semver-incompatible version links two copies whose types differ. A baseplate bump that changes
+a re-exported type is a breaking change to attestr, takes attestr's own minor slot under 0.x,
+and `cargo tree -d` showing a duplicated baseplate is the mechanical symptom. The source
+workspace redirects those version requirements to the local members via `[patch.crates-io]`;
+that patch is not part of this crate and does not travel to crates.io.
 
 **The cascadr re-export is part of this contract, so the pin is too.** `reviewer.rs` re-exports
 `ClaudeCliDispatch`, `OpenAiCompat`, `Provider`, `ProviderError`, `Router` and `filter_child_env`
@@ -228,10 +273,10 @@ So: a cascadr version bump that changes a re-exported type is a **breaking chang
 attestr's own minor slot under 0.x, and lands in lockstep rather than whenever. `cargo tree -d` showing
 a duplicated cascadr is the mechanical symptom to watch for.
 
-**The next release out of this repo is `0.6.0`.** It carries attestr#1's reviewer-independence
-observation: `ReviewRequest::author_harness` (new field — breaking for any `ReviewRequest { .. }`
-struct literal) and `review()` now reading `ReviewDecision::independence`, which it can only do
-once both re-exported dependencies carry it:
+**Release `0.6.0` added attestr#1's reviewer-independence observation:**
+`ReviewRequest::author_harness` (new field — breaking for any `ReviewRequest { .. }` struct
+literal) and `review()` setting `ReviewDecision::independence`, which needs both re-exported
+dependencies to carry it:
 
 - `cascadr = "0.3.1"`, the **exact minimum, not `"0.3"`** — `Provider::dispatch_with_label`
   (cascadr#31) is 0.3.1-only. It is additive (a default trait method), so this is a patch
@@ -241,12 +286,10 @@ once both re-exported dependencies carry it:
   for `ReviewDecision { .. }` struct literals), which per the rule above makes it a minor here
   too.
 
-Known re-pin, so it is not rediscovered one broken build at a time: `conductr` (`conductr-core`)
-re-exports this module wholesale (`pub use attestr::{reviewer, trust, verify};`,
-`crates/conductr-core/src/lib.rs:25`) and constructs both types directly —
-`crate::reviewer::ReviewRequest` at `src/engine.rs:455` and `crate::reviewer::ReviewDecision`
-(attestr's type, reached through the same re-export) at `src/engine.rs:467, :525`. All three
-literals need the new fields once it moves to `attestr = "0.6"`.
+Known consumer re-pin: `conductr` re-exports `attestr::{reviewer, trust, verify}` wholesale
+and builds `ReviewRequest` and `ReviewDecision` (attestr's types, reached through that
+re-export) as struct literals. Moving to `attestr = "0.6"` breaks each of those literals until
+it sets `ReviewRequest::author_harness` and `ReviewDecision::independence`.
 
 ## What attestr does not do
 

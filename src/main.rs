@@ -23,6 +23,7 @@ const USAGE: &str = "usage: attestr verify\n  reads a JSON verify request on std
      docs_currency?}";
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DocsCurrencyInput {
     #[serde(default)]
     surface_paths: Vec<String>,
@@ -31,8 +32,9 @@ struct DocsCurrencyInput {
 }
 
 /// The verify request read from stdin. Every field is optional so a caller can supply only
-/// what it has; the verifiers fail open on absent inputs.
+/// what it has; the verifiers fail open on absent inputs. An unrecognised key is refused.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VerifyRequest {
     /// The turn's tool-call trace (opaque JSON events; the verifiers read Read/tool events).
     /// `Option`, not a bare `Vec` — "key absent" and "a JSON `null`" both deserialize to
@@ -53,8 +55,16 @@ struct VerifyRequest {
 
 /// Run the behavioral verifiers over a request and return an ADR-0052 `ok` envelope.
 fn run_verify(input: &str) -> Result<String, String> {
-    let req: VerifyRequest =
-        serde_json::from_str(input).map_err(|e| format!("invalid verify request JSON: {e}"))?;
+    let invalid = |e: serde_json::Error| format!("invalid verify request JSON: {e}");
+    let raw: Value = serde_json::from_str(input).map_err(invalid)?;
+    // The derived `Deserialize` also reads a struct from an array, by position.
+    if raw.is_array() || raw.get("docs_currency").is_some_and(Value::is_array) {
+        return Err(
+            "invalid verify request JSON: the request and `docs_currency` are objects, not arrays"
+                .to_string(),
+        );
+    }
+    let req: VerifyRequest = serde_json::from_str(input).map_err(invalid)?;
     let docs = req.docs_currency.map(|d| DocsCurrency {
         surface_paths: d.surface_paths,
         doc_paths: d.doc_paths,
