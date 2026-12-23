@@ -68,7 +68,8 @@ pub fn verify_standing_promise(
 
 /// What a standing method reads besides its target.
 ///
-/// `consecutive_comments` reads the target as a unified diff when it equals `diff`.
+/// `grep`, `grep_absent` and `consecutive_comments` read the target as a unified diff when it
+/// equals `diff`, and judge only the lines it adds.
 /// A `tokens_used` or `elapsed_ms` of zero or less means "not measured".
 pub struct VerifyContext<'a> {
     pub diff: Option<&'a str>,
@@ -100,7 +101,7 @@ pub fn verify(
         );
     }
     match method {
-        Method::Grep => grep(spec, output),
+        Method::Grep => grep(spec, &written(output, ctx)),
         Method::GrepAbsent => grep_absent(spec, &written(output, ctx)),
         Method::ConsecutiveComments => consecutive_comments(spec, output, ctx),
         Method::OutputLength => output_length(spec, output),
@@ -1213,6 +1214,19 @@ mod tests {
         ] {
             let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
             assert_eq!(result, Observation::Broken, "{diff:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn grep_is_not_broken_by_a_line_the_diff_does_not_add() {
+        let mut spec = with_id(make_spec(Method::Grep), "no-placeholders");
+        spec.pattern = Some(r"\bTODO\b".to_string());
+        for diff in [
+            "@@ -1 +1 @@\n-// TODO\n+run();",
+            "@@ -1 +1,2 @@\n // TODO\n+run();",
+        ] {
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+            assert_eq!(result, Observation::Kept, "{diff:?}: {evidence}");
         }
     }
 }
