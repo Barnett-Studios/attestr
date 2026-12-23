@@ -88,6 +88,16 @@ pub fn verify(
     output: &str,
     ctx: &VerifyContext,
 ) -> MethodOutcome {
+    let scans_lines = matches!(
+        method,
+        Method::Grep | Method::GrepAbsent | Method::ConsecutiveComments
+    );
+    if scans_lines && ctx.diff == Some(output) && added_lines(output).is_empty() {
+        return outcome(
+            Observation::Skipped,
+            "the diff adds no lines — nothing to scan",
+        );
+    }
     match method {
         Method::Grep => grep(spec, output),
         Method::GrepAbsent => grep_absent(spec, output),
@@ -100,6 +110,14 @@ pub fn verify(
         Method::Timing => timing(spec, ctx),
         Method::TestAssertionPatterns => test_assertion_patterns(spec, output, ctx),
     }
+}
+
+/// What a unified diff adds: its `+` lines without the marker, file headers excluded.
+fn added_lines(diff: &str) -> Vec<&str> {
+    diff.split('\n')
+        .filter(|line| !line.starts_with("+++ "))
+        .filter_map(|line| line.strip_prefix('+'))
+        .collect()
 }
 
 /// The pattern the spec supplied, or the reason there is nothing to scan for.
@@ -1150,6 +1168,27 @@ mod tests {
                 let diff = DIFF_ELIGIBLE.contains(id).then_some(input.as_str());
                 let (result, evidence, _) = verify_standing_promise(&spec, &input, diff);
                 assert_eq!(result, want, "{method:?} over {input:?}: {evidence}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_diff_that_adds_no_lines_is_no_signal_for_a_line_scan() {
+        let removal_only = "--- a/a.js\n+++ b/a.js\n@@ -1 +0,0 @@\n-} catch (e) {";
+        for (method, id) in [
+            (Method::Grep, "no-placeholders"),
+            (Method::GrepAbsent, "error-handling"),
+            (Method::ConsecutiveComments, "no-dead-code"),
+        ] {
+            let mut spec = with_id(make_spec(method), id);
+            spec.pattern = Some("catch".to_string());
+            for diff in ["", removal_only] {
+                let (result, evidence, _) = verify_standing_promise(&spec, "// text", Some(diff));
+                assert_eq!(
+                    result,
+                    Observation::Skipped,
+                    "{method:?} over {diff:?}: {evidence}"
+                );
             }
         }
     }

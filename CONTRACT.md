@@ -56,6 +56,8 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    Some methods can only conclude from a particular input:
 
+   - `grep`, `grep_absent` and `consecutive_comments` report `Skipped` over a diff that adds
+     no lines.
    - `consecutive_comments` reads `output` as a unified diff when it equals `ctx.diff`: added
      lines make up a run, a context or header line ends it, and a removed line is ignored.
    - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, since
