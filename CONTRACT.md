@@ -44,6 +44,11 @@ Anything conforming to this contract can drop into the Verifier slot.
    is still named in the outcome's evidence, so it stays visible in the log while scoring
    nothing in the arithmetic — a typo in a registry must not be able to raise an agent's trust.
 
+   Each `forbidden_patterns` entry is a rule of its own, and one that does not compile was
+   never scanned for. A hit from an entry that does compile is still `Broken`; without a hit
+   the outcome is `Skipped`, never `Kept`. Either way the evidence names the uncompilable
+   entries.
+
    `Partial` therefore has no producer in this crate today. It remains in the type because it
    is part of the published `Observation` surface and a consumer's own verifier may produce it;
    removing it would be a breaking change, and adding a producer back requires meeting the

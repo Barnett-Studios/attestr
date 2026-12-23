@@ -359,15 +359,24 @@ fn test_assertion_patterns(spec: &PromiseSpec, output: &str, ctx: &VerifyContext
             );
         }
     };
-    let forbidden: Vec<(String, Regex)> = spec
-        .forbidden_patterns
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|p| compile_cs(&p).ok().map(|re| (p, re)))
-        .collect();
+    let mut forbidden: Vec<(String, Regex)> = Vec::new();
+    let mut uncompilable: Vec<&str> = Vec::new();
+    for p in spec.forbidden_patterns.iter().flatten() {
+        match compile_cs(p) {
+            Ok(re) => forbidden.push((p.clone(), re)),
+            Err(_) => uncompilable.push(p),
+        }
+    }
+    let unscanned = format!(
+        "uncompilable forbidden_patterns, never scanned for: {}",
+        uncompilable.join(", ")
+    );
     if forbidden.is_empty() {
-        return outcome(Observation::Skipped, "no forbidden_patterns configured");
+        return if uncompilable.is_empty() {
+            outcome(Observation::Skipped, "no forbidden_patterns configured")
+        } else {
+            outcome(Observation::Skipped, unscanned)
+        };
     }
     let diff = ctx.diff.unwrap_or(output);
     if diff.is_empty() {
@@ -408,21 +417,27 @@ fn test_assertion_patterns(spec: &PromiseSpec, output: &str, ctx: &VerifyContext
     }
 
     if findings.is_empty() {
-        outcome(
-            Observation::Kept,
-            "no forbidden test-assertion patterns in diff",
-        )
-    } else {
-        let detail = findings
-            .iter()
-            .map(|(f, p)| format!("{f}: {p}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        outcome(
-            Observation::Broken,
-            format!("forbidden in test file(s): {detail}"),
-        )
+        return if uncompilable.is_empty() {
+            outcome(
+                Observation::Kept,
+                "no forbidden test-assertion patterns in diff",
+            )
+        } else {
+            outcome(Observation::Skipped, unscanned)
+        };
     }
+    let mut detail = findings
+        .iter()
+        .map(|(f, p)| format!("{f}: {p}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if !uncompilable.is_empty() {
+        detail = format!("{detail}; {unscanned}");
+    }
+    outcome(
+        Observation::Broken,
+        format!("forbidden in test file(s): {detail}"),
+    )
 }
 
 #[cfg(test)]
@@ -931,5 +946,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Diff eligibility is decided by `spec.id`, so a public-path test has to set it.
+    fn with_id(mut spec: PromiseSpec, id: &str) -> PromiseSpec {
+        spec.id = id.into();
+        spec
+    }
+
+    const UNCOMPILABLE: &str = r#"assertThat\(.*\.body(""#;
+    const BODY_DIFF: &str = "--- a/src/test/FooTest.java\n+++ b/src/test/FooTest.java\n\
+                             @@ -1 +1 @@\n+assertThat(response.body()).isEqualTo(\"x\");";
+
+    #[test]
+    fn an_uncompilable_forbidden_pattern_is_not_a_clean_scan() {
+        for forbidden in [&[r"\bJsonNode\b", UNCOMPILABLE][..], &[UNCOMPILABLE][..]] {
+            let spec = with_id(
+                tap_spec(Some(JAVA_TFP), forbidden),
+                "test-assertion-deserialize",
+            );
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(BODY_DIFF));
+            assert_eq!(result, Observation::Skipped, "{forbidden:?}: {evidence}");
+            assert!(evidence.contains(UNCOMPILABLE), "{forbidden:?}: {evidence}");
+        }
+    }
+
+    #[test]
+    fn a_hit_beside_an_uncompilable_pattern_is_still_broken() {
+        let spec = with_id(
+            tap_spec(Some(JAVA_TFP), &[r"\.body\(\)", UNCOMPILABLE]),
+            "test-assertion-deserialize",
+        );
+        let (result, evidence, _) = verify_standing_promise(&spec, "", Some(BODY_DIFF));
+        assert_eq!(result, Observation::Broken, "{evidence}");
+        assert!(evidence.contains(UNCOMPILABLE), "{evidence}");
     }
 }
