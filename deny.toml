@@ -1,0 +1,17 @@
+# cargo-deny configuration, run by .github/workflows/security.yml.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Vulnerabilities, unsound and unmaintained crates fail, transitive ones included.
+# Yanked crates warn only.
+unsound = "all"
+unmaintained = "all"
+yanked = "warn"
+# Accept an advisory by adding its id here with the condition for removing it.
+ignore = [
+    # chrono is unmaintained, with no known vulnerability; it arrives through rmcp.
+    # Remove when rmcp drops it.
+    "RUSTSEC-2026-0543",
+]
