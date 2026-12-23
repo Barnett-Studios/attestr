@@ -56,13 +56,12 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    Some methods can only conclude from a particular input:
 
-   - `grep`, `grep_absent` and `consecutive_comments` report `Skipped` over a diff that adds
-     no lines.
-   - `grep` and `grep_absent` read `output` as a unified diff when it equals `ctx.diff`, and
-     judge only the added lines: a removed line, an unchanged line or a file header neither
-     breaks a `grep` nor satisfies a `grep_absent`.
-   - `consecutive_comments` reads `output` as a unified diff when it equals `ctx.diff`: added
-     lines make up a run, a context or header line ends it, and a removed line is ignored.
+   - `grep`, `grep_absent` and `consecutive_comments` read `output` as a unified diff when it
+     equals `ctx.diff`, and report `Skipped` over one that adds no lines.
+   - A forbidden pattern (`grep`, `consecutive_comments`) is judged on the added lines only; a
+     required one (`grep_absent`) on the resulting text the diff shows, its added and unchanged
+     lines, never its removed ones. A diff shows only its hunks, so a `grep_absent` `Broken`
+     here means "not visible in the change", not "absent from the file".
    - `test_assertion_patterns` reports `Skipped` on content with no `+++` file header, since
      no file was examined.
    - `token_metric` and `timing` report `Skipped` when `tokens_used` / `elapsed_ms` is zero or

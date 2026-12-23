@@ -69,7 +69,8 @@ pub fn verify_standing_promise(
 /// What a standing method reads besides its target.
 ///
 /// `grep`, `grep_absent` and `consecutive_comments` read the target as a unified diff when it
-/// equals `diff`, and judge only the lines it adds.
+/// equals `diff`. `grep` and `consecutive_comments` judge the lines it adds; `grep_absent`
+/// judges its added and unchanged lines.
 /// A `tokens_used` or `elapsed_ms` of zero or less means "not measured".
 pub struct VerifyContext<'a> {
     pub diff: Option<&'a str>,
@@ -94,15 +95,15 @@ pub fn verify(
         method,
         Method::Grep | Method::GrepAbsent | Method::ConsecutiveComments
     );
-    if scans_lines && ctx.diff == Some(output) && added_lines(output).is_empty() {
+    if scans_lines && ctx.diff == Some(output) && diff_lines(output, ADDED).next().is_none() {
         return outcome(
             Observation::Skipped,
             "the diff adds no lines — nothing to scan",
         );
     }
     match method {
-        Method::Grep => grep(spec, &written(output, ctx)),
-        Method::GrepAbsent => grep_absent(spec, &written(output, ctx)),
+        Method::Grep => grep(spec, &judged(output, ctx, ADDED)),
+        Method::GrepAbsent => grep_absent(spec, &judged(output, ctx, IN_RESULT)),
         Method::ConsecutiveComments => consecutive_comments(spec, output, ctx),
         Method::OutputLength => output_length(spec, output),
         Method::FileCheck => file_check(spec, output),
@@ -114,18 +115,21 @@ pub fn verify(
     }
 }
 
-/// What a unified diff adds: its `+` lines without the marker, file headers excluded.
-fn added_lines(diff: &str) -> Vec<&str> {
+/// Unified-diff line markers: what the diff adds, and what it shows of the resulting file.
+const ADDED: &[char] = &['+'];
+const IN_RESULT: &[char] = &['+', ' '];
+
+/// The lines of a unified diff that carry one of `markers`, without it, file headers excluded.
+fn diff_lines<'a>(diff: &'a str, markers: &'a [char]) -> impl Iterator<Item = &'a str> {
     diff.split('\n')
         .filter(|line| !line.starts_with("+++ "))
-        .filter_map(|line| line.strip_prefix('+'))
-        .collect()
+        .filter_map(move |line| line.strip_prefix(markers))
 }
 
-/// What a pattern promise judges: `output`, or only its added lines when it is the diff.
-fn written<'a>(output: &'a str, ctx: &VerifyContext) -> Cow<'a, str> {
+/// What a pattern promise judges: `output`, or its `markers` lines when it is the diff.
+fn judged<'a>(output: &'a str, ctx: &VerifyContext, markers: &[char]) -> Cow<'a, str> {
     if ctx.diff == Some(output) {
-        Cow::Owned(added_lines(output).join("\n"))
+        Cow::Owned(diff_lines(output, markers).collect::<Vec<_>>().join("\n"))
     } else {
         Cow::Borrowed(output)
     }
@@ -1205,15 +1209,16 @@ mod tests {
     }
 
     #[test]
-    fn grep_absent_is_not_satisfied_by_a_line_the_diff_does_not_add() {
+    fn grep_absent_judges_the_resulting_text_a_diff_shows() {
         let mut spec = with_id(make_spec(Method::GrepAbsent), "error-handling");
         spec.pattern = Some("catch".to_string());
-        for diff in [
-            "@@ -1 +1 @@\n-} catch (e) {\n+run();",
-            "@@ -1 +1,2 @@\n } catch (e) {\n+run();",
+        for (diff, want) in [
+            ("@@ -1 +1,2 @@\n } catch (e) {\n+run();", Observation::Kept),
+            ("@@ -1 +1 @@\n-} catch (e) {\n+run();", Observation::Broken),
+            ("@@ -1 +1,2 @@\n start();\n+run();", Observation::Broken),
         ] {
             let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
-            assert_eq!(result, Observation::Broken, "{diff:?}: {evidence}");
+            assert_eq!(result, want, "{diff:?}: {evidence}");
         }
     }
 
