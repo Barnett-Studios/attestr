@@ -2,6 +2,7 @@ use crate::verify::patterns::{compile_ci, compile_cs};
 use baseplate::model::{Confidence, Method, MethodOutcome, Observation, PromiseSpec};
 use once_cell::sync::Lazy;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 /// Standing promise ids that verify against the diff (not the assistant text)
@@ -100,7 +101,7 @@ pub fn verify(
     }
     match method {
         Method::Grep => grep(spec, output),
-        Method::GrepAbsent => grep_absent(spec, output),
+        Method::GrepAbsent => grep_absent(spec, &written(output, ctx)),
         Method::ConsecutiveComments => consecutive_comments(spec, output, ctx),
         Method::OutputLength => output_length(spec, output),
         Method::FileCheck => file_check(spec, output),
@@ -118,6 +119,15 @@ fn added_lines(diff: &str) -> Vec<&str> {
         .filter(|line| !line.starts_with("+++ "))
         .filter_map(|line| line.strip_prefix('+'))
         .collect()
+}
+
+/// What a pattern promise judges: `output`, or only its added lines when it is the diff.
+fn written<'a>(output: &'a str, ctx: &VerifyContext) -> Cow<'a, str> {
+    if ctx.diff == Some(output) {
+        Cow::Owned(added_lines(output).join("\n"))
+    } else {
+        Cow::Borrowed(output)
+    }
 }
 
 /// The pattern the spec supplied, or the reason there is nothing to scan for.
@@ -1190,6 +1200,19 @@ mod tests {
                     "{method:?} over {diff:?}: {evidence}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn grep_absent_is_not_satisfied_by_a_line_the_diff_does_not_add() {
+        let mut spec = with_id(make_spec(Method::GrepAbsent), "error-handling");
+        spec.pattern = Some("catch".to_string());
+        for diff in [
+            "@@ -1 +1 @@\n-} catch (e) {\n+run();",
+            "@@ -1 +1,2 @@\n } catch (e) {\n+run();",
+        ] {
+            let (result, evidence, _) = verify_standing_promise(&spec, "", Some(diff));
+            assert_eq!(result, Observation::Broken, "{diff:?}: {evidence}");
         }
     }
 }
