@@ -44,6 +44,7 @@ Verdicts:
 | `test_assertion_patterns`: diff adds no line to a test file | `Kept` | `Skipped` |
 | `grep` / `consecutive_comments` over a diff that is empty or only removes lines | `Kept`, or `Broken` for a removed match | `Skipped` |
 | `grep_absent` over a diff that is empty or only removes lines | `Broken`, or `Kept` for a removed match | `Skipped` |
+| `file_check` over a diff that is empty or only removes lines | `Broken`, or `Kept` for a removed test file | `Skipped` |
 | `grep_absent`: pattern only in a removed line | `Kept` | `Broken` |
 | `grep`: match only on a removed or unchanged line | `Broken` | `Kept` |
 | `consecutive_comments`: a run of `///` or `//!` lines | `Broken` | `Kept` |
