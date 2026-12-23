@@ -231,13 +231,12 @@ registry). Both must be on crates.io **before** attestr publishes.
 **Both pins are part of this contract, for the same reason** — attestr re-exports types from
 each, so a consumer receives whatever version *this* crate's `Cargo.toml` resolves. The cascadr
 case is written out below because it is the one that broke; the baseplate case is identical in
-structure and currently latent: only 0.2.0 and 0.2.1 are published and attestr requires
-`"0.2"`, so a consumer's own `cargo add baseplate` lands inside attestr's range. It goes live
-the day baseplate 0.3.0 ships. A baseplate bump that changes a re-exported type is a breaking
-change to attestr, takes attestr's own minor slot under 0.x, and `cargo tree -d` showing a
-duplicated baseplate is the mechanical symptom. The source workspace
-redirects those version requirements to the local members via `[patch.crates-io]`; that patch is
-not part of this crate and does not travel to crates.io.
+structure: attestr requires `"0.4"`, so a consumer that adds `baseplate` itself at a
+semver-incompatible version links two copies whose types differ. A baseplate bump that changes
+a re-exported type is a breaking change to attestr, takes attestr's own minor slot under 0.x,
+and `cargo tree -d` showing a duplicated baseplate is the mechanical symptom. The source
+workspace redirects those version requirements to the local members via `[patch.crates-io]`;
+that patch is not part of this crate and does not travel to crates.io.
 
 **The cascadr re-export is part of this contract, so the pin is too.** `reviewer.rs` re-exports
 `ClaudeCliDispatch`, `OpenAiCompat`, `Provider`, `ProviderError`, `Router` and `filter_child_env`
