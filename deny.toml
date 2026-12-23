@@ -4,11 +4,14 @@ all-features = true
 
 [advisories]
 version = 2
-# Vulnerabilities, unsoundness and unmaintained crates fail. Yanked crates warn only.
+# Vulnerabilities, unsound and unmaintained crates fail, transitive ones included.
+# Yanked crates warn only.
+unsound = "all"
+unmaintained = "all"
 yanked = "warn"
 # Accept an advisory by adding its id here with the condition for removing it.
 ignore = [
-    # chrono is unmaintained, with no known vulnerability; it arrives through rmcp's schemars.
+    # chrono is unmaintained, with no known vulnerability; it arrives through rmcp.
     # Remove when rmcp drops it.
     "RUSTSEC-2026-0543",
 ]
