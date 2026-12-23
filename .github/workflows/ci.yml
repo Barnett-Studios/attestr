@@ -62,3 +62,11 @@ jobs:
           # bad input must surface the error sentinel (ADR-0052), not a false clean pass
           err="$(echo 'nope' | docker run --rm -i --network none attestr:ci verify || true)"
           echo "$err" | grep -q '"status":"error"'
+
+  sign-release-selftest:
+    # Runs ci/sign-release.sh against dummy archives with a stand-in cosign.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: self-test release checksums and signing
+        run: ci/sign-release-test.sh
