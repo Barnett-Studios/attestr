@@ -165,6 +165,13 @@ Anything conforming to this contract can drop into the Verifier slot.
 | `cxpak` (`attestr::cxpak`) | the whole of `baseplate::cxpak`, re-exported — `CxpakClient`, the trait `verify_all`'s first parameter is written in, and the typed request DTOs the structural verifiers build (attestr#35). The one row `model` does not cover, because it is a trait rather than a value type. |
 | `reviewer::{ReviewAction, ReviewDecision, ReviewParser}` · `verify::{Confidence, Method, MethodOutcome, Observation, PromiseSpec, VerificationResult}` | the same types, aliased next to the functions that use them. Convenience; `attestr::model` and `attestr::cxpak` are what make the surface complete. |
 
+### The `attestr verify` request
+
+The request keys are `trace`, `changed_files`, `blast_radius` and `docs_currency`
+(`surface_paths`, `doc_paths`), all optional. Any other key, at the top level or inside
+`docs_currency`, is refused by name: `status: "error"`, exit 1. `blast_radius` and the
+`trace` events are opaque values whose keys are not checked.
+
 ### The trust store owns its error type and its schema
 
 `TrustStore` is backed by SQLite, and that is an implementation detail rather than part of the

@@ -23,6 +23,7 @@ const USAGE: &str = "usage: attestr verify\n  reads a JSON verify request on std
      docs_currency?}";
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DocsCurrencyInput {
     #[serde(default)]
     surface_paths: Vec<String>,
@@ -31,8 +32,9 @@ struct DocsCurrencyInput {
 }
 
 /// The verify request read from stdin. Every field is optional so a caller can supply only
-/// what it has; the verifiers fail open on absent inputs.
+/// what it has; the verifiers fail open on absent inputs. An unrecognised key is refused.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VerifyRequest {
     /// The turn's tool-call trace (opaque JSON events; the verifiers read Read/tool events).
     /// `Option`, not a bare `Vec` — "key absent" and "a JSON `null`" both deserialize to
