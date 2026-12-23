@@ -123,6 +123,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: attestr-*
           merge-multiple: true
       - name: Stage per-arch binaries for Dockerfile.dist
         run: |

@@ -51,6 +51,9 @@ Verdicts:
 How `grep`, `grep_absent` and `consecutive_comments` read `output` when it equals `ctx.diff`:
 
 - No match crosses a hunk or a file.
+- The leading `+`, `-` or space of each line and the file and hunk header lines are not part of
+  the searched text. A pattern that spells out the marker, such as `\+\s*dbg!`, no longer
+  matches: drop the `\+`.
 - `grep_absent` searches the added and unchanged lines of each hunk. `Broken` means the pattern
   is not visible in the change, not that the file lacks it.
 - `grep` counts a match only where it touches an added line.
