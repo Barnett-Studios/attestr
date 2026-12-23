@@ -251,10 +251,10 @@ So: a cascadr version bump that changes a re-exported type is a **breaking chang
 attestr's own minor slot under 0.x, and lands in lockstep rather than whenever. `cargo tree -d` showing
 a duplicated cascadr is the mechanical symptom to watch for.
 
-**The next release out of this repo is `0.6.0`.** It carries attestr#1's reviewer-independence
-observation: `ReviewRequest::author_harness` (new field — breaking for any `ReviewRequest { .. }`
-struct literal) and `review()` now reading `ReviewDecision::independence`, which it can only do
-once both re-exported dependencies carry it:
+**Release `0.6.0` added attestr#1's reviewer-independence observation:**
+`ReviewRequest::author_harness` (new field — breaking for any `ReviewRequest { .. }` struct
+literal) and `review()` setting `ReviewDecision::independence`, which needs both re-exported
+dependencies to carry it:
 
 - `cascadr = "0.3.1"`, the **exact minimum, not `"0.3"`** — `Provider::dispatch_with_label`
   (cascadr#31) is 0.3.1-only. It is additive (a default trait method), so this is a patch
@@ -264,12 +264,10 @@ once both re-exported dependencies carry it:
   for `ReviewDecision { .. }` struct literals), which per the rule above makes it a minor here
   too.
 
-Known re-pin, so it is not rediscovered one broken build at a time: `conductr` (`conductr-core`)
-re-exports this module wholesale (`pub use attestr::{reviewer, trust, verify};`,
-`crates/conductr-core/src/lib.rs:25`) and constructs both types directly —
-`crate::reviewer::ReviewRequest` at `src/engine.rs:455` and `crate::reviewer::ReviewDecision`
-(attestr's type, reached through the same re-export) at `src/engine.rs:467, :525`. All three
-literals need the new fields once it moves to `attestr = "0.6"`.
+Known consumer re-pin: `conductr` re-exports `attestr::{reviewer, trust, verify}` wholesale
+and builds `ReviewRequest` and `ReviewDecision` (attestr's types, reached through that
+re-export) as struct literals. Moving to `attestr = "0.6"` breaks each of those literals until
+it sets `ReviewRequest::author_harness` and `ReviewDecision::independence`.
 
 ## What attestr does not do
 
