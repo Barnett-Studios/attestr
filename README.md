@@ -9,22 +9,41 @@
 **Integrity plane · Active** — under development; the surface still moves.
 See the [component map](https://github.com/Barnett-Studios) for how this fits the rest.
 
-**Promise-Theory verification for an agentic coding loop — assess a turn's output against the
-promises its agent declared, emit findings and a per-agent trust delta, and (only on a
-high-confidence broken finding) dispatch an informed reviewer.**
+**Promise-Theory verification for an agentic coding loop: check what an agent did in a turn
+against what it promised to do.**
 
 attestr is the **observer**. An agent voluntarily declares promises; attestr assesses the
 turn's actual output *independently and after the fact* — grep-and-structural checks first,
 then, when a finding is broken with high confidence, a `claude -p` reviewer that returns a
-structured `{action, feedback}` decision. Per-agent trust evolves as an EMA over these
+structured `{action, feedback}` decision. Per-agent trust is a moving average over these
 assessments. The agent never sees its own assessment: this is **telemetry, not a control
 signal injected into the live loop**. Feeding an assessment back mid-turn is held to degrade
-outcomes — a **design position, not a measured result**: coupling per-turn telemetry to control
-flow coincides the measurement channel with the thing being measured, and makes the observer's
-own errors load-bearing.
+outcomes — a **design position, not a measured result**: once per-turn telemetry drives control
+flow, the measurement changes the behaviour it measures, and the observer's own mistakes change
+what the agent does next.
 
 > Part of the Barnett Studios agentic-harness toolkit → cxpak · commitward · abproof · cascadr ·
 > cordon · slicr · corpus · **attestr** · baseplate
+
+## What it looks like
+
+A turn changed `src/foo.rs`. `trace` is the record of its tool calls: empty in the first request
+(nothing was read), absent in the second (nothing was captured).
+
+```console
+$ fields='.body.findings[] | "\(.result)  \(.confidence)  \(.promise_id): \(.evidence)"'
+$ echo '{"trace":[],"changed_files":["src/foo.rs"]}' | attestr verify | jq -r "$fields"
+broken  high  read-before-write: 1 file(s) modified, 0 reads in trace: src/foo.rs
+skipped  low  exploration-breadth: cxpak_blast_radius unavailable
+broken  low  context-acquisition: No cxpak_auto_context/cxpak_overview/cxpak_context call detected
+$ echo '{"changed_files":["src/foo.rs"]}' | attestr verify | jq -r "$fields"
+skipped  low  read-before-write: trace not supplied — file-level read coverage of 1 modified file(s) could not be checked
+skipped  low  exploration-breadth: trace not supplied
+skipped  low  context-acquisition: trace not supplied
+```
+
+`Broken` is a promise the evidence contradicts; `Skipped` means there was no evidence to judge.
+`cxpak` is the toolkit's code-context server.
 
 ## The three parts
 
@@ -66,7 +85,7 @@ let tier = trust::trust_tier(store.get("agent-1")?.unwrap_or(0.5));
 
 Any harness — not just a Rust one — can run attestr's **behavioral** verifiers without linking
 the crate, via a self-contained CLI shipped as a container image. It reads a JSON request on
-stdin and writes an [ADR-0052](https://github.com/Barnett-Studios/attestr) response envelope on
+stdin and writes a `{schema_version, status, body}` response envelope on
 stdout. It touches no network and no filesystem, so it runs fully sandboxed:
 
 ```console

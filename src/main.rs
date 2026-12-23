@@ -18,8 +18,8 @@ use attestr::verify::behavioral::{verify_behavioral_with_trace, DocsCurrency};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: attestr verify\n  reads a JSON verify request on stdin, writes an \
-     ADR-0052 response envelope on stdout.\n  request: {trace, changed_files, blast_radius?, \
+const USAGE: &str = "usage: attestr verify\n  reads a JSON verify request on stdin, writes a \
+     {schema_version, status, body} envelope on stdout.\n  request: {trace, changed_files, blast_radius?, \
      docs_currency?}";
 
 #[derive(Deserialize)]
