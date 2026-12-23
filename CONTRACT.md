@@ -19,9 +19,9 @@ Anything conforming to this contract can drop into the Verifier slot.
 
    "Cannot run" covers a verifier that ran and had nothing to examine as much as one whose
    backend was absent: an empty `changed_files`, a diff carrying no import the parser
-   recognises, an empty diff handed to a pattern scan, a `grep`/`grep_absent`/`output_contains`
-   promise whose spec supplied no pattern or check string. Those report `Skipped`, with
-   evidence saying which it was.
+   recognises, an empty diff handed to a pattern scan, a `docs_currency` policy naming no
+   surface path, a `grep`/`grep_absent`/`output_contains` promise whose spec supplied no
+   pattern or check string. Those report `Skipped`, with evidence saying which it was.
 
    **The property is that a verdict must be falsifiable**, and it is symmetric: for every
    `Kept` and every `Broken` a method can emit, some reachable input has to produce the other

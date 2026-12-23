@@ -471,6 +471,15 @@ fn verify_docs_currency(changed_files: &[String], cfg: &DocsCurrency) -> Verific
         );
     }
 
+    if cfg.surface_paths.iter().all(String::is_empty) {
+        return mk(
+            id,
+            Observation::Skipped,
+            Confidence::Low,
+            "no surface_paths configured — no file could count as documented surface",
+        );
+    }
+
     let surface_touched: Vec<&String> = changed_files
         .iter()
         .filter(|f| cfg.surface_paths.iter().any(|p| path_matches(f, p)))
@@ -832,5 +841,22 @@ mod tests {
             .find(|r| r.promise_id == "docs-currency")
             .unwrap();
         assert_eq!(dc.result, Observation::Broken);
+    }
+
+    #[test]
+    fn docs_currency_with_no_surface_configured_is_no_signal() {
+        let changed = vec!["src/foo.rs".to_string()];
+        for surface_paths in [vec![], vec![String::new()]] {
+            let cfg = DocsCurrency {
+                surface_paths,
+                doc_paths: vec!["README.md".to_string()],
+            };
+            let results = verify_behavioral(&[], &changed, None, Some(&cfg));
+            let docs = results
+                .iter()
+                .find(|r| r.promise_id == "docs-currency")
+                .expect("docs-currency finding");
+            assert_eq!(docs.result, Observation::Skipped, "{}", docs.evidence);
+        }
     }
 }
