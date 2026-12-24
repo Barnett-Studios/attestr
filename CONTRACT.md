@@ -207,6 +207,8 @@ The request keys are `trace`, `changed_files`, `blast_radius` and `docs_currency
 `docs_currency`, is refused by name: `status: "error"`, exit 1. `blast_radius` and the
 `trace` events are opaque values whose keys are not checked.
 
+`attestr --version` (or `-V`) as the first argument prints `attestr <version>` on stdout and exits 0.
+
 ### The trust store owns its error type and its schema
 
 `TrustStore` is backed by SQLite, and that is an implementation detail rather than part of the

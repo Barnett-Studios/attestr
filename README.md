@@ -114,7 +114,8 @@ registry — both stay in-process. A harness wanting the full three-pillar verif
 
 The same binary is on the [Homebrew tap](https://github.com/Barnett-Studios/homebrew-tap)
 (`brew install barnett-studios/tap/attestr`) and attached to each GitHub Release. Building it
-from source needs the `cli` feature: `cargo build --release --features cli`.
+from source needs the `cli` feature: `cargo build --release --features cli`. `attestr --version`
+(or `-V`) prints `attestr <version>` and exits 0.
 
 ## Constitution
 
