@@ -12,7 +12,7 @@
 //! (a host concern). Both stay in-process / host-wired — a harness wanting the full three-pillar
 //! verify links the crate. This image gives any harness the behavioral pillar via `docker run`.
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 use attestr::verify::behavioral::{verify_behavioral_with_trace, DocsCurrency};
 use serde::Deserialize;
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 const USAGE: &str = "usage: attestr verify\n  reads a JSON verify request on stdin, writes a \
      {schema_version, status, body} envelope on stdout.\n  request: {trace, changed_files, blast_radius?, \
-     docs_currency?}";
+     docs_currency?}\n       attestr --version | -V   (print the version)";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +116,12 @@ fn main() {
         // A conventional, exit-0 help so `attestr --help` (e.g. the Homebrew formula's smoke test)
         // succeeds; a missing/unknown subcommand is a misuse → usage on stderr, exit 2.
         Some("--help") | Some("-h") | Some("help") => println!("{USAGE}"),
+        Some("--version") | Some("-V") => {
+            let _ = writeln!(
+                std::io::stdout(),
+                concat!("attestr ", env!("CARGO_PKG_VERSION"))
+            );
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
