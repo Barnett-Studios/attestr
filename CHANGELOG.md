@@ -7,6 +7,12 @@ breaking position (`0.6` and `0.7` are incompatible ranges).
 
 This file starts at 0.7.0. Earlier releases are in the git history.
 
+## [0.7.1] — 2026-12-24
+
+### Added
+
+- `attestr --version` (and `-V`) prints `attestr <version>` and exits `0`.
+
 ## [0.7.0] — 2026-12-23
 
 No public Rust signature changes. This release is breaking because some `attestr verify`
